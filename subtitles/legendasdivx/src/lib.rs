@@ -156,8 +156,11 @@ async fn fetch_fields(
     body: Vec<u8>,
 ) -> Result<Fetched, scryer_plugin_pdk::PluginError> {
     let mut headers = BTreeMap::new();
+    // Match the exact session-wide headers used by Bazarr's RetryingCFSession.
     headers.insert("User-Agent".to_string(), UA.to_string());
-    headers.insert("Accept-Language".to_string(), "pt-PT,pt;q=0.9,en;q=0.8".to_string());
+    headers.insert("Accept".to_string(), "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8".to_string());
+    headers.insert("Origin".to_string(), BASE.to_string());
+    headers.insert("Referer".to_string(), BASE.to_string());
     for (key, value) in extra {
         headers.insert((*key).to_string(), (*value).to_string());
     }
@@ -323,11 +326,13 @@ async fn fetch_follow_redirects(
 async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     let (username, password) = credentials()?;
     let mut jar: Vec<(String, String)> = Vec::new();
+    // Bazarr deliberately spaces both login requests by one second.
+    runtime::sleep(1000).await;
     let first = fetch_follow_redirects(
         "GET",
         LOGIN,
         &mut jar,
-        &[("Accept", "text/html")],
+        &[],
         Vec::new(),
     ).await?;
     if first.status >= 400 {
