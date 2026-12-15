@@ -87,11 +87,26 @@ The artifact is:
 target/wasm32-wasip2/plugin-release/legendasdivx_subtitle_provider.wasm
 ```
 
-A GitHub Actions workflow builds the component on pushes and tags. Tagged builds attach the WASM artifact to a GitHub Release.
+GitHub Actions runs the plugin tests, builds the WASI component, compresses it, signs the release assets with Sigstore, and publishes a Scryer Catalog v3 manifest to a GitHub Release. Each published release includes the plugin artifact, its signature, `catalog-v3.json`, and the catalog signature.
 
-## Installation
+To publish an update, increment the `version` in `subtitles/legendasdivx/Cargo.toml` and push the change to `main`. The workflow refuses to overwrite an existing version, so every published build has a unique version.
 
-This repository is the source and build pipeline. Install the compiled WASM component using the plugin installation method supported by your Scryer version. A GitHub source URL alone is not a compiled plugin artifact.
+## Install directly from this GitHub repository
+
+No local build or manual WASM upload is required.
+
+1. Open Scryer and go to **Settings → Plugins**.
+2. Choose **Install from GitHub repository** (the manual repository install option).
+3. Enter:
+
+   `https://github.com/VizionG/Scryer-LegendasDivx`
+
+4. Review the plugin preview and install **LegendasDivx**.
+5. Open **Settings → Subtitles**, add the LegendasDivx provider, and paste your session cookie as described above.
+
+Scryer reads the signed `catalog-v3.json` from the repository's latest GitHub Release, then downloads and verifies the matching WASM artifact. The plugin is marked **unverified community** because it is an independently maintained repository.
+
+For later updates, bump the Cargo package version and push to `main`. Once the new GitHub Actions release has completed, refresh the plugin catalog in Scryer and upgrade the installed plugin from the same repository source.
 
 ## Privacy and limitations
 
