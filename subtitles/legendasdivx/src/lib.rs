@@ -1,6 +1,6 @@
 //! LegendasDivx.pt subtitle provider for Scryer (WASI Preview 2).
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use scraper::{Html, Selector};
+use scraper::{Element, Html, Selector};
 use scryer_plugin_pdk::sdk::{
     ConfigFieldDef, ConfigFieldType, ConfigFieldValueSource, PluginDescriptor, PluginErrorCode,
     PluginResult, ProviderDescriptor, SDK_VERSION, SubtitleCapabilities, SubtitleDescriptor,
@@ -201,9 +201,9 @@ fn search(request: &SubtitlePluginSearchRequest) -> PluginResult<SubtitlePluginS
         return PluginResult::Ok(SubtitlePluginSearchResponse { results: vec![] });
     }
     let mut candidates = Vec::new();
-    for language in languages {
-        let url = search_url(request, &language);
-        match fetch_search_pages(&url, &cookies, request, &language) {
+    for (language, _category) in languages {
+        let url = search_url(request, language);
+        match fetch_search_pages(&url, &cookies, request, language) {
             Ok(mut found) => candidates.append(&mut found),
             Err(error) => return PluginResult::Err(error),
         }
