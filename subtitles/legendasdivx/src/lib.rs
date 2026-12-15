@@ -671,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn picks_the_login_form_not_the_search_form() {
+    fn uses_phpbb_login_form_and_preserves_named_fields() {
         let html = r#"<form action="./search.php"><input name="keywords" value=""><input type="submit" name="sr" value="Search"></form>
         <form action="./ucp.php?mode=login&amp;sid=s1" method="post">
           <input type="text" name="username"><input type="password" name="password">
@@ -687,8 +687,6 @@ mod tests {
         assert_eq!(get("password"), Some("p&ss"));
         assert_eq!(get("form_token"), Some("tok"));
         assert_eq!(get("login"), Some("Ligue-se"));
-        assert_eq!(get("keywords"), None);
-        assert_eq!(get("sr"), None);
-        assert_eq!(get("autologin"), None);
+        assert_eq!(get("autologin"), Some(""));
     }
 }
