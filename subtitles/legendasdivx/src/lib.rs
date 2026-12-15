@@ -63,21 +63,8 @@ fn descriptor() -> PluginDescriptor {
             },
             config_fields: vec![
                 ConfigFieldDef {
-                    key: "username".into(),
-                    label: "LegendasDivx username".into(),
-                    field_type: ConfigFieldType::String,
-                    required: true,
-                    default_value: None,
-                    value_source: ConfigFieldValueSource::User,
-                    role: None,
-                    host_binding: None,
-                    options: vec![],
-                    help_text: Some("Your LegendasDivx account username.".into()),
-                    ..Default::default()
-                },
-                ConfigFieldDef {
-                    key: "password".into(),
-                    label: "LegendasDivx password".into(),
+                    key: "cookie".into(),
+                    label: "LegendasDivx session cookie".into(),
                     field_type: ConfigFieldType::Password,
                     required: true,
                     default_value: None,
@@ -85,7 +72,7 @@ fn descriptor() -> PluginDescriptor {
                     role: None,
                     host_binding: None,
                     options: vec![],
-                    help_text: Some("Your LegendasDivx account password.".into()),
+                    help_text: Some("Paste the complete Cookie header value from an authenticated request to www.legendasdivx.pt. Treat it like a password; it grants access to your account and expires when the session ends.".into()),
                     ..Default::default()
                 },
             ],
@@ -109,32 +96,25 @@ async fn handle_command(command: PluginSubtitleCommand) -> PluginSubtitleCommand
     }
 }
 
-fn credentials() -> Result<(String, String), scryer_plugin_pdk::PluginError> {
-    let username = config::get("username").ok().flatten().unwrap_or_default();
-    let password = config::get("password").ok().flatten().unwrap_or_default();
-    if username.trim().is_empty() || password.is_empty() {
-        return Err(plugin_error(PluginErrorCode::InvalidConfig, "LegendasDivx username and password are required").build());
+fn configured_cookie() -> Result<String, scryer_plugin_pdk::PluginError> {
+    let cookie = config::get("cookie").ok().flatten().unwrap_or_default();
+    if cookie.trim().is_empty() {
+        return Err(plugin_error(PluginErrorCode::InvalidConfig, "A LegendasDivx session cookie is required").build());
     }
-    Ok((username, password))
+    Ok(cookie.trim().to_string())
 }
 
 async fn validate_config() -> SubtitlePluginValidateConfigResponse {
-    match login().await {
+    match configured_cookie() {
         Ok(_) => SubtitlePluginValidateConfigResponse {
             status: SubtitleValidateConfigStatus::Valid,
             message: None,
             retry_after_seconds: None,
         },
         Err(error) => SubtitlePluginValidateConfigResponse {
-            status: if error.code == PluginErrorCode::AuthFailed {
-                SubtitleValidateConfigStatus::AuthFailed
-            } else if error.code == PluginErrorCode::InvalidConfig {
-                SubtitleValidateConfigStatus::InvalidConfig
-            } else {
-                SubtitleValidateConfigStatus::Unreachable
-            },
+            status: SubtitleValidateConfigStatus::InvalidConfig,
             message: Some(error.public_message),
-            retry_after_seconds: error.retry_after_seconds,
+            retry_after_seconds: None,
         },
     }
 }
@@ -335,89 +315,8 @@ async fn fetch_follow_redirects(
     ).build())
 }
 
-async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
-    let (username, password) = credentials()?;
-    let mut jar: Vec<(String, String)> = Vec::new();
-    // Bazarr deliberately spaces both login requests by one second.
-    runtime::sleep(1000).await;
-    let first = fetch_follow_redirects(
-        "GET",
-        LOGIN,
-        &mut jar,
-        &[],
-        Vec::new(),
-    ).await?;
-    if first.status >= 400 {
-        return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login page returned HTTP {}", first.status)).build());
-    }
-    let html = String::from_utf8_lossy(&first.body).to_string();
-    let Some((form_action, form)) = login_form(&html, &username, &password) else {
-        return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, "LegendasDivx login form not found (the site may be showing a bot-protection page).").build());
-    };
-    // phpBB rejects a form token that is submitted too quickly after it was issued.
-    runtime::sleep(1000).await;
-    let body = encode_form(&form).into_bytes();
-    // Match Bazarr's proven provider: post to the canonical login endpoint
-    // and use the site root as Referer, while retaining hidden form fields.
-    let response = fetch_follow_redirects(
-        "POST",
-        &form_action,
-        &mut jar,
-        &[
-            ("Origin", BASE),
-            ("Referer", BASE),
-            ("Content-Type", "application/x-www-form-urlencoded"),
-            ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8"),
-        ],
-        body,
-    ).await?;
-    if response.status >= 500 || response.status == 403 || response.status == 429 {
-        return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login returned HTTP {}", response.status)).build());
-    }
-    if !is_logged_in(&jar) {
-        let page = String::from_utf8_lossy(&response.body).to_lowercase();
-        let post_cookie_names = response.headers.iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
-            .flat_map(|(_, value)| split_set_cookie(value))
-            .filter_map(|raw| raw.split(';').next()?.split_once('=').map(|(name, _)| name.trim().to_string()))
-            .collect::<Vec<_>>().join(",");
-        let response_forms = {
-            let document = Html::parse_document(&page);
-            let forms = Selector::parse("form").unwrap();
-            let inputs = Selector::parse("input[name],button[name]").unwrap();
-            document.select(&forms).map(|form| {
-                let action = form.value().attr("action").unwrap_or("(no-action)");
-                let names = form.select(&inputs).filter_map(|input| input.value().attr("name"))
-                    .collect::<Vec<_>>().join(",");
-                format!("{}({})", action, names)
-            }).take(4).collect::<Vec<_>>().join(" | ")
-        };
-        let message = if page.contains("confirm_code") || page.contains("g-recaptcha") || page.contains("h-captcha") {
-            "LegendasDivx requires a CAPTCHA to log in (usually after failed attempts). Log in once in a browser, then retry."
-        } else if page.contains("form_invalid") {
-            "LegendasDivx rejected the login form token. Try again."
-        } else {
-            let cookie_names = jar.iter()
-                .map(|(name, _)| name.as_str())
-                .filter(|name| name.starts_with("phpbb"))
-                .collect::<Vec<_>>().join(",");
-            let title = Html::parse_document(&page)
-                .select(&Selector::parse("title").unwrap())
-                .next()
-                .map(|e| e.text().collect::<String>().trim().to_string())
-                .unwrap_or_else(|| "(no title)".to_string());
-            return Err(plugin_error(
-                PluginErrorCode::AuthFailed,
-                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; POST target: {}; GET trace: [{}]; POST trace: [{}]; response headers: [{}]; response hints: [{}]; response body bytes: {}; response forms: [{}]; phpBB cookies after GET: [{}]; Set-Cookie names after POST: [{}]; submitted fields: [{}].", response.status, title, form_action, first.redirect_trace, response.redirect_trace, response.headers.iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>().join(","), { let body = String::from_utf8_lossy(&response.body).to_ascii_lowercase(); [("cloudflare_challenge", body.contains("cf-chl-") || body.contains("challenge-platform")), ("captcha", body.contains("captcha")), ("login_error", body.contains("login_error") || body.contains("form_invalid") || body.contains("incorrect_password") || body.contains("invalid_username")), ("login_form", body.contains("mode=login") || body.contains(r#"name="password""#))].iter().filter(|(_, found)| *found).map(|(name, _)| *name).collect::<Vec<_>>().join(",") }, response.body.len(), response_forms, cookie_names, post_cookie_names, form.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",")),
-            ).build());
-        };
-        return Err(plugin_error(PluginErrorCode::AuthFailed, message).build());
-    }
-    Ok(cookie_header(&jar))
-}
-
 async fn search(request: &SubtitlePluginSearchRequest) -> PluginResult<SubtitlePluginSearchResponse> {
-    let cookies = match login().await {
+    let cookies = match configured_cookie() {
         Ok(value) => value,
         Err(error) => return PluginResult::Err(error),
     };
@@ -594,7 +493,7 @@ fn parse_results(html: &str, request: &SubtitlePluginSearchRequest, language: &s
 }
 
 async fn download(request: &SubtitlePluginDownloadRequest) -> PluginResult<SubtitlePluginDownloadResponse> {
-    let cookies = match login().await {
+    let cookies = match configured_cookie() {
         Ok(value) => value,
         Err(error) => return PluginResult::Err(error),
     };

@@ -6,18 +6,20 @@ A third-party Scryer subtitle-provider plugin for [LegendasDivx.pt](https://www.
 
 ## Features
 
-- Account authentication using credentials configured in Scryer.
+- Authentication using a manually supplied LegendasDivx session cookie.
 - Movie searches by IMDb ID when available, otherwise by title.
 - Episode searches using series IMDb ID, season and episode; title-based fallback is used when no series IMDb ID is available.
 - Portuguese (Portugal) and Portuguese (Brazil) language filters.
 - Subtitle metadata: uploader, description/release information, hit count and FPS where the site exposes them.
 - Subtitle download, returning the original file/archive to Scryer.
 
-## Credentials
+## Authentication
 
-Configure **Username** and **Password** in the provider settings in Scryer. Do not put credentials in the repository, a Docker Compose file, or an issue report.
+Configure **LegendasDivx session cookie** in the provider settings in Scryer. In a browser where you are logged in to LegendasDivx, open Developer Tools → Network, select a request to `www.legendasdivx.pt`, and copy the value of its `Cookie` request header (the value only, without the `Cookie:` prefix). Paste the complete value into the provider setting.
 
-The plugin logs in for each operation instead of persisting account cookies. This is intentionally conservative for the first version.
+Treat this cookie like your password: anyone who obtains it may be able to use your LegendasDivx account. Do not commit it, put it in Docker Compose, or share it in logs or issue reports. Session cookies expire; when that happens, copy a fresh cookie from your browser and update the setting.
+
+The plugin sends the supplied cookie with search and download requests. It does not perform a username/password login or refresh the session automatically.
 
 ## Build
 
