@@ -229,34 +229,19 @@ fn login_form(html: &str, username: &str, password: &str) -> Option<(String, Vec
     let inputs = Selector::parse("input[name]").ok()?;
     let password_input = Selector::parse("input[name=\"password\"]").ok()?;
     let form = document.select(&forms).find(|form| form.select(&password_input).next().is_some())?;
-    let action = form
-        .value()
-        .attr("action")
-        .and_then(|action| url::Url::parse(LOGIN).ok()?.join(action).ok())
-        .filter(|url| url.host_str() == Some("www.legendasdivx.pt"))
-        .map(|url| url.to_string())
-        .unwrap_or_else(|| LOGIN.to_string());
+    // Match Bazarr's form handling: collect every named input and its
+    // value, then override username/password. Do not silently discard
+    // phpBB fields based on input type or checked state.
     let mut fields: Vec<(String, String)> = Vec::new();
     for input in form.select(&inputs) {
         let name = input.value().attr("name").unwrap_or("");
-        let kind = input.value().attr("type").unwrap_or("text").to_ascii_lowercase();
-        let value = input.value().attr("value").unwrap_or("");
-        match kind.as_str() {
-            "checkbox" | "radio" if input.value().attr("checked").is_none() => continue,
-            "button" | "reset" | "image" | "file" => continue,
-            // Keep only the real login button, with its localized label.
-            "submit" if name != "login" => continue,
-            _ => {}
-        }
         if name.is_empty() { continue; }
+        let value = input.value().attr("value").unwrap_or("");
         set_form_value(&mut fields, name, value);
     }
     set_form_value(&mut fields, "username", username);
     set_form_value(&mut fields, "password", password);
-    if !fields.iter().any(|(name, _)| name == "login") {
-        fields.push(("login".into(), "Login".into()));
-    }
-    Some((action, fields))
+    Some((LOGIN.to_string(), fields))
 }
 
 /// Follow the redirects that requests.Session follows automatically in Bazarr.
@@ -374,6 +359,13 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     }
     if !is_logged_in(&jar) {
         let page = String::from_utf8_lossy(&response.body).to_lowercase();
+        let post_cookie_names = response.headers.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .flat_map(|(_, value)| split_set_cookie(value))
+            .filter_map(|raw| raw.split(';').next().and_then(|pair| pair.split_once('=')))
+            .map(|(name, _)| name.trim().to_string())
+            .filter(|name| name.starts_with("phpbb"))
+            .collect::<Vec<_>>().join(",");
         let message = if page.contains("confirm_code") || page.contains("g-recaptcha") || page.contains("h-captcha") {
             "LegendasDivx requires a CAPTCHA to log in (usually after failed attempts). Log in once in a browser, then retry."
         } else if page.contains("form_invalid") {
@@ -390,7 +382,7 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
                 .unwrap_or_else(|| "(no title)".to_string());
             return Err(plugin_error(
                 PluginErrorCode::AuthFailed,
-                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; phpBB cookies received: [{}].", response.status, title, cookie_names),
+                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; phpBB cookies after GET: [{}]; phpBB Set-Cookie after POST: [{}]; submitted fields: [{}].", response.status, title, cookie_names, post_cookie_names, form.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",")),
             ).build());
         };
         return Err(plugin_error(PluginErrorCode::AuthFailed, message).build());
