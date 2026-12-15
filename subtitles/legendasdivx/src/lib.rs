@@ -259,14 +259,95 @@ fn login_form(html: &str, username: &str, password: &str) -> Option<(String, Vec
     Some((action, fields))
 }
 
+/// Follow the redirects that requests.Session follows automatically in Bazarr.
+/// Scryer's runtime HTTP capability performs exactly one request, so the plugin
+/// must carry Set-Cookie values forward and follow phpBB's redirect itself.
+async fn fetch_follow_redirects(
+    method: &str,
+    url: &str,
+    jar: &mut Vec<(String, String)>,
+    extra: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Result<Fetched, scryer_plugin_pdk::PluginError> {
+    let mut current_url = url.to_string();
+    let mut current_method = method.to_string();
+    let mut current_body = body;
+
+    for redirect_number in 0..=8 {
+        let request_headers = if redirect_number == 0 {
+            extra.to_vec()
+        } else {
+            vec![("Accept", "text/html"), ("Referer", current_url.as_str())]
+        };
+        let response = fetch_fields(
+            &current_method,
+            &current_url,
+            &cookie_header(jar),
+            &request_headers,
+            current_body.clone(),
+        ).await?;
+
+        // Process cookies before following Location: phpBB may authenticate the
+        // session on the redirect response itself.
+        apply_set_cookies(jar, &response.headers);
+
+        let location = response.headers.iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+            .map(|(_, value)| value.trim().to_string());
+        let is_redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308);
+        if !is_redirect || location.as_deref().unwrap_or("").is_empty() {
+            return Ok(response);
+        }
+        if redirect_number == 8 {
+            return Err(plugin_error(
+                PluginErrorCode::UpstreamUnavailable,
+                "LegendasDivx returned too many redirects while logging in.",
+            ).build());
+        }
+
+        let next_url = url::Url::parse(&current_url)
+            .and_then(|base| base.join(location.as_deref().unwrap()))
+            .map_err(|_| plugin_error(
+                PluginErrorCode::UpstreamUnavailable,
+                "LegendasDivx returned an invalid login redirect.",
+            ).build())?;
+        if next_url.scheme() != "https" || next_url.host_str() != Some("www.legendasdivx.pt") {
+            return Err(plugin_error(
+                PluginErrorCode::UpstreamUnavailable,
+                "LegendasDivx redirected outside its permitted HTTPS host.",
+            ).build());
+        }
+
+        // Match common browser/requests behaviour: 303 always becomes GET;
+        // 301/302 convert POST to GET; 307/308 preserve method and body.
+        if response.status == 303
+            || (matches!(response.status, 301 | 302) && current_method == "POST")
+        {
+            current_method = "GET".to_string();
+            current_body.clear();
+        }
+        current_url = next_url.to_string();
+    }
+
+    Err(plugin_error(
+        PluginErrorCode::UpstreamUnavailable,
+        "LegendasDivx login redirect handling failed.",
+    ).build())
+}
+
 async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     let (username, password) = credentials()?;
-    let first = fetch_fields("GET", LOGIN, "", &[("Accept", "text/html")], Vec::new()).await?;
+    let mut jar: Vec<(String, String)> = Vec::new();
+    let first = fetch_follow_redirects(
+        "GET",
+        LOGIN,
+        &mut jar,
+        &[("Accept", "text/html")],
+        Vec::new(),
+    ).await?;
     if first.status >= 400 {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login page returned HTTP {}", first.status)).build());
     }
-    let mut jar: Vec<(String, String)> = Vec::new();
-    apply_set_cookies(&mut jar, &first.headers);
     let html = String::from_utf8_lossy(&first.body).to_string();
     let Some((form_action, form)) = login_form(&html, &username, &password) else {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, "LegendasDivx login form not found (the site may be showing a bot-protection page).").build());
@@ -274,10 +355,10 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     // phpBB rejects a form token that is submitted too quickly after it was issued.
     runtime::sleep(1500).await;
     let body = encode_form(&form).into_bytes();
-    let response = fetch_fields(
+    let response = fetch_follow_redirects(
         "POST",
         &form_action,
-        &cookie_header(&jar),
+        &mut jar,
         &[
             ("Origin", BASE),
             ("Referer", LOGIN),
@@ -286,7 +367,6 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         ],
         body,
     ).await?;
-    apply_set_cookies(&mut jar, &response.headers);
     if response.status >= 500 || response.status == 403 || response.status == 429 {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login returned HTTP {}", response.status)).build());
     }
