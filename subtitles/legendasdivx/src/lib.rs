@@ -193,7 +193,23 @@ fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         name.starts_with("phpbb") && name.ends_with("_u") && value != "1" && !value.is_empty()
     });
     if !user_cookie {
-        return Err(plugin_error(PluginErrorCode::AuthFailed, "LegendasDivx rejected the login. Check your username and password.").build());
+        // Diagnostic only: never expose cookie values, credentials, or session IDs.
+        let response_html = String::from_utf8_lossy(&response.body()).to_ascii_lowercase();
+        let location = response.headers().get("location").map(String::as_str).unwrap_or("(none)");
+        let cookie_names = cookies.split(';')
+            .filter_map(|part| part.trim().split('=').next())
+            .filter(|name| name.starts_with("phpbb"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let has_logout = response_html.contains("sair/logout") || response_html.contains("logout");
+        let has_login_form = response_html.contains("name=\\"password\\"") || response_html.contains("name='password'");
+        return Err(plugin_error(
+            PluginErrorCode::AuthFailed,
+            format!(
+                "LegendasDivx login diagnostic: HTTP {}; redirect={}; phpBB cookies captured=[{}]; response has logout={}; login form={}.",
+                response.status_code(), location, cookie_names, has_logout, has_login_form
+            )
+        ).build());
     }
     Ok(cookies)
 }
