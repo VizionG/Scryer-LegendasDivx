@@ -545,9 +545,15 @@ fn decode_html(bytes: &[u8]) -> String {
         let value = &head[i + 8..];
         value.trim_start_matches(|c| c == 39 as char || c == '"' || c == ' ').split(|c| c == '\\'' || c == '"' || c == ';' || c == ' ' || c == '>').next().unwrap_or("")
     });
-    let encoding = label.and_then(|label| Encoding::for_label(label.as_bytes())).unwrap_or_else(|| {
-        if std::str::from_utf8(bytes).is_ok() { UTF_8 } else { WINDOWS_1252 }
-    });
+    let declared = label.and_then(|label| Encoding::for_label(label.as_bytes()));
+    // A page can claim UTF-8 while still containing Windows-1252 bytes.
+    // In that case prefer the original Portuguese characters over U+FFFD.
+    let encoding = match declared {
+        Some(UTF_8) if std::str::from_utf8(bytes).is_err() => WINDOWS_1252,
+        Some(encoding) => encoding,
+        None if std::str::from_utf8(bytes).is_ok() => UTF_8,
+        None => WINDOWS_1252,
+    };
     encoding.decode(bytes).0.into_owned()
 }
 
@@ -556,16 +562,29 @@ fn decode_html(bytes: &[u8]) -> String {
 /// portion for Scryer's release label.
 fn clean_release_info(raw: &str) -> String {
     let mut value = raw.trim().to_string();
-    if value.contains("carregaCapa") {
-        if let Some(end) = value.find("));") {
-            value = value[end + 3..].trim().to_string();
+
+    // Remove the thumbnail JavaScript statement injected into the text cell.
+    if let Some(script_start) = value.find("carregaCapa") {
+        if let Some(statement_end) = value[script_start..].find(';') {
+            value.replace_range(..script_start + statement_end + 1, "");
+        } else {
+            value.truncate(script_start);
         }
     }
+
     value = value.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = value.to_lowercase();
-    if let Some(index) = lower.find("legendas enviadas por") {
-        value.truncate(index);
-    }
+    let description_markers = [
+        "legendas enviadas por", "versões compatíveis", "versoes compativeis",
+        "descrição:", "descricao:", "créditos:", "creditos:",
+        "duração:", "duracao:", "compatível com:", "compativel com:",
+    ];
+    let end = description_markers.iter()
+        .filter_map(|marker| lower.find(marker))
+        .min()
+        .unwrap_or(value.len());
+    value.truncate(end);
+
     value.trim_matches(|c: char| c.is_whitespace() || c == '-' || c == '|' || c == ':').to_string()
 }
 
@@ -606,6 +625,18 @@ mod tests {
     fn decodes_windows_1252_portuguese_accents() {
         let bytes = b"<meta charset=\"windows-1252\">v\xE1rias corre\xE7\xF5es";
         assert_eq!(decode_html(bytes), "<meta charset=\"windows-1252\">várias correções");
+    }
+
+    #[test]
+    fn falls_back_to_windows_1252_when_utf8_declaration_is_wrong() {
+        let bytes = b"<meta charset=\\\"utf-8\\\">v\\xE1rias corre\\xE7\\xF5es";
+        assert_eq!(decode_html(bytes), "<meta charset=\\\"utf-8\\\">várias correções");
+    }
+
+    #[test]
+    fn removes_compatibility_and_credit_details_from_release_title() {
+        assert_eq!(clean_release_info("VELOCIDADE FURIOSA X Versões compatíveis: BluRay, WEB-DL"), "VELOCIDADE FURIOSA X");
+        assert_eq!(clean_release_info("VELOCIDADE FURIOSA X Créditos: equipa de tradução"), "VELOCIDADE FURIOSA X");
     }
 
     #[test]
