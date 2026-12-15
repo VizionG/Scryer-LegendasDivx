@@ -63,21 +63,8 @@ fn descriptor() -> PluginDescriptor {
             },
             config_fields: vec![
                 ConfigFieldDef {
-                    key: "username".into(),
-                    label: "LegendasDivx username".into(),
-                    field_type: ConfigFieldType::String,
-                    required: true,
-                    default_value: None,
-                    value_source: ConfigFieldValueSource::User,
-                    role: None,
-                    host_binding: None,
-                    options: vec![],
-                    help_text: Some("Your LegendasDivx account username.".into()),
-                    ..Default::default()
-                },
-                ConfigFieldDef {
-                    key: "password".into(),
-                    label: "LegendasDivx password".into(),
+                    key: "cookie".into(),
+                    label: "LegendasDivx session cookie".into(),
                     field_type: ConfigFieldType::Password,
                     required: true,
                     default_value: None,
@@ -85,7 +72,7 @@ fn descriptor() -> PluginDescriptor {
                     role: None,
                     host_binding: None,
                     options: vec![],
-                    help_text: Some("Your LegendasDivx account password.".into()),
+                    help_text: Some("Paste the complete Cookie header value from an authenticated request to www.legendasdivx.pt. Treat it like a password; it grants access to your account and expires when the session ends.".into()),
                     ..Default::default()
                 },
             ],
@@ -109,32 +96,25 @@ async fn handle_command(command: PluginSubtitleCommand) -> PluginSubtitleCommand
     }
 }
 
-fn credentials() -> Result<(String, String), scryer_plugin_pdk::PluginError> {
-    let username = config::get("username").ok().flatten().unwrap_or_default();
-    let password = config::get("password").ok().flatten().unwrap_or_default();
-    if username.trim().is_empty() || password.is_empty() {
-        return Err(plugin_error(PluginErrorCode::InvalidConfig, "LegendasDivx username and password are required").build());
+fn configured_cookie() -> Result<String, scryer_plugin_pdk::PluginError> {
+    let cookie = config::get("cookie").ok().flatten().unwrap_or_default();
+    if cookie.trim().is_empty() {
+        return Err(plugin_error(PluginErrorCode::InvalidConfig, "A LegendasDivx session cookie is required").build());
     }
-    Ok((username, password))
+    Ok(cookie.trim().to_string())
 }
 
 async fn validate_config() -> SubtitlePluginValidateConfigResponse {
-    match login().await {
+    match configured_cookie() {
         Ok(_) => SubtitlePluginValidateConfigResponse {
             status: SubtitleValidateConfigStatus::Valid,
             message: None,
             retry_after_seconds: None,
         },
         Err(error) => SubtitlePluginValidateConfigResponse {
-            status: if error.code == PluginErrorCode::AuthFailed {
-                SubtitleValidateConfigStatus::AuthFailed
-            } else if error.code == PluginErrorCode::InvalidConfig {
-                SubtitleValidateConfigStatus::InvalidConfig
-            } else {
-                SubtitleValidateConfigStatus::Unreachable
-            },
+            status: SubtitleValidateConfigStatus::InvalidConfig,
             message: Some(error.public_message),
-            retry_after_seconds: error.retry_after_seconds,
+            retry_after_seconds: None,
         },
     }
 }
@@ -417,7 +397,7 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
 }
 
 async fn search(request: &SubtitlePluginSearchRequest) -> PluginResult<SubtitlePluginSearchResponse> {
-    let cookies = match login().await {
+    let cookies = match configured_cookie() {
         Ok(value) => value,
         Err(error) => return PluginResult::Err(error),
     };
