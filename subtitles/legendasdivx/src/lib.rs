@@ -28,7 +28,7 @@ scryer_plugin_pdk::scryer_subtitle_component_main!(
 const BASE: &str = "https://www.legendasdivx.pt";
 const LOGIN: &str = "https://www.legendasdivx.pt/forum/ucp.php?mode=login";
 const SEARCH: &str = "https://www.legendasdivx.pt/modules.php";
-const UA: &str = "Sub-Zero/2";
+const UA: &str = "Mozilla/5.0";
 
 #[derive(Serialize, Deserialize)]
 struct DownloadRef {
@@ -233,6 +233,8 @@ fn login_form(html: &str, username: &str, password: &str) -> Option<(String, Vec
     let inputs = Selector::parse("input[name]").ok()?;
     let password_input = Selector::parse("input[name=\"password\"]").ok()?;
     let form = document.select(&forms).find(|form| form.select(&password_input).next().is_some())?;
+    let action = form.value().attr("action").unwrap_or(LOGIN);
+    let action = url::Url::parse(LOGIN).ok()?.join(action).ok()?.to_string();
     // Match Bazarr's form handling: collect every named input and its
     // value, then override username/password. Do not silently discard
     // phpBB fields based on input type or checked state.
@@ -245,7 +247,7 @@ fn login_form(html: &str, username: &str, password: &str) -> Option<(String, Vec
     }
     set_form_value(&mut fields, "username", username);
     set_form_value(&mut fields, "password", password);
-    Some((LOGIN.to_string(), fields))
+    Some((action, fields))
 }
 
 /// Follow the redirects that requests.Session follows automatically in Bazarr.
@@ -349,7 +351,7 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login page returned HTTP {}", first.status)).build());
     }
     let html = String::from_utf8_lossy(&first.body).to_string();
-    let Some((_form_action, form)) = login_form(&html, &username, &password) else {
+    let Some((form_action, form)) = login_form(&html, &username, &password) else {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, "LegendasDivx login form not found (the site may be showing a bot-protection page).").build());
     };
     // phpBB rejects a form token that is submitted too quickly after it was issued.
@@ -359,7 +361,7 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     // and use the site root as Referer, while retaining hidden form fields.
     let response = fetch_follow_redirects(
         "POST",
-        LOGIN,
+        &form_action,
         &mut jar,
         &[
             ("Origin", BASE),
