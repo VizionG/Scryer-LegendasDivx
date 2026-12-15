@@ -202,7 +202,7 @@ fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
             .collect::<Vec<_>>()
             .join(",");
         let has_logout = response_html.contains("sair/logout") || response_html.contains("logout");
-        let has_login_form = response_html.contains("name=\\"password\\"") || response_html.contains("name='password'");
+        let has_login_form = response_html.contains("password") && response_html.contains("name");
         return Err(plugin_error(
             PluginErrorCode::AuthFailed,
             format!(
