@@ -377,12 +377,19 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         let post_cookie_names = response.headers.iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
             .flat_map(|(_, value)| split_set_cookie(value))
-            .filter_map(|raw| {
-                let name = raw.split(';').next()?.split_once('=')?.0.trim().to_string();
-                Some(name)
-            })
-            .filter(|name| name.starts_with("phpbb"))
+            .filter_map(|raw| raw.split(';').next()?.split_once('=').map(|(name, _)| name.trim().to_string()))
             .collect::<Vec<_>>().join(",");
+        let response_forms = {
+            let document = Html::parse_document(&page);
+            let forms = Selector::parse("form").unwrap();
+            let inputs = Selector::parse("input[name],button[name]").unwrap();
+            document.select(&forms).map(|form| {
+                let action = form.value().attr("action").unwrap_or("(no-action)");
+                let names = form.select(&inputs).filter_map(|input| input.value().attr("name"))
+                    .collect::<Vec<_>>().join(",");
+                format!("{}({})", action, names)
+            }).take(4).collect::<Vec<_>>().join(" | ")
+        };
         let message = if page.contains("confirm_code") || page.contains("g-recaptcha") || page.contains("h-captcha") {
             "LegendasDivx requires a CAPTCHA to log in (usually after failed attempts). Log in once in a browser, then retry."
         } else if page.contains("form_invalid") {
@@ -399,7 +406,7 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
                 .unwrap_or_else(|| "(no title)".to_string());
             return Err(plugin_error(
                 PluginErrorCode::AuthFailed,
-                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; GET trace: [{}]; POST trace: [{}]; response headers: [{}]; response hints: [{}]; phpBB cookies after GET: [{}]; phpBB Set-Cookie after POST: [{}]; submitted fields: [{}].", response.status, title, first.redirect_trace, response.redirect_trace, response.headers.iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>().join(","), { let body = String::from_utf8_lossy(&response.body).to_ascii_lowercase(); [("cloudflare_challenge", body.contains("cf-chl-")), ("captcha", body.contains("captcha")), ("login_error", body.contains("login_error") || body.contains("form_invalid")), ("login_form", body.contains("mode=login"))].iter().filter(|(_, found)| *found).map(|(name, _)| *name).collect::<Vec<_>>().join(",") }, cookie_names, post_cookie_names, form.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",")),
+                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; GET trace: [{}]; POST trace: [{}]; response headers: [{}]; response hints: [{}]; response body bytes: {}; response forms: [{}]; phpBB cookies after GET: [{}]; Set-Cookie names after POST: [{}]; submitted fields: [{}].", response.status, title, first.redirect_trace, response.redirect_trace, response.headers.iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>().join(","), { let body = String::from_utf8_lossy(&response.body).to_ascii_lowercase(); [("cloudflare_challenge", body.contains("cf-chl-") || body.contains("challenge-platform")), ("captcha", body.contains("captcha")), ("login_error", body.contains("login_error") || body.contains("form_invalid") || body.contains("incorrect_password") || body.contains("invalid_username")), ("login_form", body.contains("mode=login") || body.contains("name=\\"password\\""))].iter().filter(|(_, found)| *found).map(|(name, _)| *name).collect::<Vec<_>>().join(",") }, response.body.len(), response_forms, cookie_names, post_cookie_names, form.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",")),
             ).build());
         };
         return Err(plugin_error(PluginErrorCode::AuthFailed, message).build());
