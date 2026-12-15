@@ -549,7 +549,7 @@ fn decode_html(bytes: &[u8]) -> String {
     // A page can claim UTF-8 while still containing Windows-1252 bytes.
     // In that case prefer the original Portuguese characters over U+FFFD.
     let encoding = match declared {
-        Some(UTF_8) if std::str::from_utf8(bytes).is_err() => WINDOWS_1252,
+        Some(encoding) if encoding == UTF_8 && std::str::from_utf8(bytes).is_err() => WINDOWS_1252,
         Some(encoding) => encoding,
         None if std::str::from_utf8(bytes).is_ok() => UTF_8,
         None => WINDOWS_1252,
@@ -629,8 +629,8 @@ mod tests {
 
     #[test]
     fn falls_back_to_windows_1252_when_utf8_declaration_is_wrong() {
-        let bytes = b"<meta charset=\\\"utf-8\\\">v\\xE1rias corre\\xE7\\xF5es";
-        assert_eq!(decode_html(bytes), "<meta charset=\\\"utf-8\\\">várias correções");
+        let bytes = b"<meta charset=\"utf-8\">v\xE1rias corre\xE7\xF5es";
+        assert_eq!(decode_html(bytes), "<meta charset=\"utf-8\">várias correções");
     }
 
     #[test]
