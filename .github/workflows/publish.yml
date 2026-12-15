@@ -1,0 +1,156 @@
+name: Build and publish Scryer plugin
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "subtitles/legendasdivx/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/publish.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  PLUGIN_PACKAGE: legendasdivx-subtitle-provider
+  PLUGIN_ID: legendasdivx
+  REPOSITORY: VizionG/Scryer-LegendasDivx
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+
+      - name: Install release tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd b3sum jq
+
+      - name: Run plugin tests
+        run: cargo test -p "$PLUGIN_PACKAGE"
+
+      - name: Build WebAssembly component
+        run: cargo build --profile plugin-release --target wasm32-wasip2 -p "$PLUGIN_PACKAGE"
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Prepare signed release assets
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VERSION="$(cargo metadata --no-deps --format-version 1 | jq -r --arg package "$PLUGIN_PACKAGE" '.packages[] | select(.name == $package) | .version')"
+          if [[ -z "$VERSION" || "$VERSION" == "null" ]]; then
+            echo "Could not read plugin version from Cargo metadata" >&2
+            exit 1
+          fi
+
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Bump the package version in subtitles/legendasdivx/Cargo.toml before publishing another build." >&2
+            exit 1
+          fi
+
+          WASM="target/wasm32-wasip2/plugin-release/legendasdivx_subtitle_provider.wasm"
+          test -s "$WASM"
+
+          ARTIFACT="legendasdivx-subtitle-provider-$VERSION.wasm.zst"
+          zstd -19 -f "$WASM" -o "$ARTIFACT"
+
+          # Scryer verifies both the compressed release asset and the decoded WASM.
+          ARTIFACT_DIGEST="blake3:$(b3sum "$ARTIFACT" | awk '{print $1}')"
+          WASM_DIGEST="blake3:$(b3sum "$WASM" | awk '{print $1}')"
+          ARTIFACT_BYTES="$(stat -c '%s' "$ARTIFACT")"
+
+          cosign sign-blob --yes --bundle "$ARTIFACT.bundle.json" "$ARTIFACT"
+          zstd -19 -f "$ARTIFACT.bundle.json" -o "$ARTIFACT.bundle.zst"
+
+          ARTIFACT_URL="https://github.com/$REPOSITORY/releases/download/$TAG/$ARTIFACT"
+          SIGNATURE_URL="$ARTIFACT_URL.bundle.zst"
+
+          jq -n \
+            --arg version "$VERSION" \
+            --arg artifact_url "$ARTIFACT_URL" \
+            --arg signature_url "$SIGNATURE_URL" \
+            --arg artifact_digest "$ARTIFACT_DIGEST" \
+            --arg wasm_digest "$WASM_DIGEST" \
+            --argjson artifact_bytes "$ARTIFACT_BYTES" \
+            '{
+              schema_version: "scryer.plugin.catalog.v3",
+              catalog_version: 1,
+              plugins: [{
+                id: "legendasdivx",
+                name: "LegendasDivx",
+                description: "Portuguese subtitle provider for LegendasDivx.pt",
+                plugin_type: "subtitle_provider",
+                provider_type: "legendasdivx",
+                publisher: "VizionG",
+                support_tier: "unverified",
+                status: "beta",
+                docs_url: "https://github.com/VizionG/Scryer-LegendasDivx",
+                source_repo: "https://github.com/VizionG/Scryer-LegendasDivx",
+                required_signer: {
+                  github_repository: "VizionG/Scryer-LegendasDivx"
+                },
+                releases: [{
+                  version: $version,
+                  sdk_constraint: ">=3.18.0, <4.0.0",
+                  min_scryer_version: "0.20.0",
+                  artifacts: [{
+                    runtime: "wasm32-wasip2",
+                    required_features: [],
+                    url: $artifact_url,
+                    mirror_urls: [],
+                    signature_url: $signature_url,
+                    signature_mirror_urls: [],
+                    digests: [$artifact_digest],
+                    wasm_digests: [$wasm_digest],
+                    bytes: $artifact_bytes
+                  }]
+                }]
+              }],
+              community_sources: [],
+              rule_packs: []
+            }' > catalog-v3.json
+
+          cosign sign-blob --yes --bundle catalog-v3.json.bundle.json catalog-v3.json
+          zstd -19 -f catalog-v3.json.bundle.json -o catalog-v3.json.bundle.zst
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub release for Scryer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.release.outputs.tag }}"
+          VERSION="${{ steps.release.outputs.version }}"
+          ARTIFACT="${{ steps.release.outputs.artifact }}"
+
+          gh release create "$TAG" \
+            --repo "$REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "LegendasDivx $VERSION" \
+            --notes "Signed Scryer plugin release. Install from Settings → Plugins → Install from GitHub repository." \
+            --latest
+
+          gh release upload "$TAG" \
+            "$ARTIFACT" \
+            "$ARTIFACT.bundle.zst" \
+            catalog-v3.json \
+            catalog-v3.json.bundle.zst \
+            --repo "$REPOSITORY"
