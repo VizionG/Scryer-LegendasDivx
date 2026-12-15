@@ -543,7 +543,7 @@ fn decode_html(bytes: &[u8]) -> String {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
     let label = head.find("charset=").map(|i| {
         let value = &head[i + 8..];
-        value.trim_start_matches(['\\'', '"', ' ']).split(['\\'', '"', ';', ' ', '>']).next().unwrap_or("")
+        value.trim_start_matches(|c| c == '\\'' || c == '"' || c == ' ').split(|c| c == '\\'' || c == '"' || c == ';' || c == ' ' || c == '>').next().unwrap_or("")
     });
     let encoding = label.and_then(Encoding::for_label).unwrap_or_else(|| {
         if std::str::from_utf8(bytes).is_ok() { UTF_8 } else { WINDOWS_1252 }
@@ -556,10 +556,9 @@ fn decode_html(bytes: &[u8]) -> String {
 /// portion for Scryer's release label.
 fn clean_release_info(raw: &str) -> String {
     let mut value = raw.trim().to_string();
-    if let Some(end) = value.find(");") {
-        let prefix = &value[..=end + 1];
-        if prefix.contains("carregaCapa") {
-            value = value[end + 2..].trim().to_string();
+    if value.contains("carregaCapa") {
+        if let Some(end) = value.find("));") {
+            value = value[end + 3..].trim().to_string();
         }
     }
     value = value.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -595,6 +594,19 @@ mod tests {
     use super::*;
 
     fn h(value: &str) -> (String, String) { ("Set-Cookie".into(), value.into()) }
+
+
+    #[test]
+    fn cleans_title_from_mixed_description_cell() {
+        let raw = r#"carregaCapa(document.currentScript.previousElementSibling.querySelector("img")); VELOCIDADE FURIOSA X Legendas enviadas por RahZieL onde foram feitas várias correções ortográficas e gramaticais."#;
+        assert_eq!(clean_release_info(raw), "VELOCIDADE FURIOSA X");
+    }
+
+    #[test]
+    fn decodes_windows_1252_portuguese_accents() {
+        let bytes = b"<meta charset=\"windows-1252\">v\xE1rias corre\xE7\xF5es";
+        assert_eq!(decode_html(bytes), "<meta charset=\"windows-1252\">várias correções");
+    }
 
     #[test]
     fn keeps_every_set_cookie_and_detects_login() {
