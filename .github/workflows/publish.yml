@@ -79,7 +79,7 @@ jobs:
           cosign sign-blob --yes --bundle "$ARTIFACT.bundle.json" "$ARTIFACT"
           zstd -19 -f "$ARTIFACT.bundle.json" -o "$ARTIFACT.bundle.zst"
 
-          ARTIFACT_URL="https://github.com/$REPOSITORY/releases/download/$TAG/$ARTIFACT"
+          ARTIFACT_URL="https://raw.githubusercontent.com/$REPOSITORY/main/dist/$ARTIFACT"
           SIGNATURE_URL="$ARTIFACT_URL.bundle.zst"
 
           jq -n \
@@ -133,6 +133,21 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
+
+      - name: Publish direct-download artifacts to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "${{ steps.release.outputs.artifact }}" dist/
+          cp "${{ steps.release.outputs.artifact }}.bundle.zst" dist/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish Scryer plugin artifacts ${{ steps.release.outputs.version }}"
+            git push origin HEAD:main
+          fi
 
       - name: Publish GitHub release for Scryer
         env:
