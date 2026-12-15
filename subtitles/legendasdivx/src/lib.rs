@@ -64,7 +64,7 @@ fn descriptor() -> PluginDescriptor {
                 ConfigFieldDef {
                     key: "username".into(),
                     label: "LegendasDivx username".into(),
-                    field_type: ConfigFieldType::Text,
+                    field_type: ConfigFieldType::String,
                     required: true,
                     default_value: None,
                     value_source: ConfigFieldValueSource::User,
@@ -242,8 +242,6 @@ fn search_url(request: &SubtitlePluginSearchRequest, language: &str) -> String {
         params.push(("query".into(), query));
         params.push(("form_cat".into(), category.into()));
     } else if let Some(imdb) = request.series_imdb_id.as_deref().filter(|v| !v.is_empty()) {
-        params.push(("d_op".into(), "jz_00".into()));
-        params.push(("op".into(), "".into()));
         params.push(("query".into(), "".into()));
         params.push(("faz".into(), "pesquisa_episodio".into()));
         params.push(("imdb".into(), imdb.trim_start_matches("tt").into()));
@@ -266,7 +264,7 @@ fn fetch_search_pages(
     let mut output = Vec::new();
     for page in 1..=6 {
         let page_url = if page == 1 { url.to_string() } else { format!("{url}&page={page}") };
-        let mut req = HttpRequest::new(&page_url)
+        let req = HttpRequest::new(&page_url)
             .with_method("GET")
             .with_header("User-Agent", UA)
             .with_header("Accept", "text/html")
