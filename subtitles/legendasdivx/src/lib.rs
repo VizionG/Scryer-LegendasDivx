@@ -150,6 +150,7 @@ fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     if first.status_code() >= 400 {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login page returned HTTP {}", first.status_code())).build());
     }
+    let initial_cookie_names = cookie_names_from_response(&first);
     let mut cookies = cookies_from_response(&first);
     let html = String::from_utf8_lossy(&first.body()).to_string();
     let document = Html::parse_document(&html);
@@ -182,6 +183,8 @@ fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     }
     let response = http::request(&request, Some(body.into_bytes()))
         .map_err(|e| plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login request failed: {e}")).build())?;
+    let post_cookie_names = cookie_names_from_response(&response);
+    let post_set_cookie_header_present = response.headers().get("set-cookie").is_some();
     cookies = merge_cookies(cookies, cookies_from_response(&response));
     if response.status_code() >= 400 {
         return Err(plugin_error(PluginErrorCode::AuthFailed, format!("LegendasDivx login returned HTTP {}", response.status_code())).build());
@@ -206,8 +209,8 @@ fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         return Err(plugin_error(
             PluginErrorCode::AuthFailed,
             format!(
-                "LegendasDivx login diagnostic: HTTP {}; redirect={}; phpBB cookies captured=[{}]; response has logout={}; login form={}.",
-                response.status_code(), location, cookie_names, has_logout, has_login_form
+                "LegendasDivx login diagnostic: HTTP {}; redirect={}; initial Set-Cookie names=[{}]; POST Set-Cookie header present={}; POST Set-Cookie names=[{}]; merged phpBB cookies=[{}]; response has logout={}; login form={}.",
+                response.status_code(), location, initial_cookie_names, post_set_cookie_header_present, post_cookie_names, cookie_names, has_logout, has_login_form
             )
         ).build());
     }
@@ -430,6 +433,15 @@ fn download(request: &SubtitlePluginDownloadRequest) -> PluginResult<SubtitlePlu
         filename: Some(filename),
         content_type: response.headers().get("content-type").cloned(),
     })
+}
+
+fn cookie_names_from_response(response: &scryer_plugin_pdk::HttpResponse) -> String {
+    cookies_from_response(response)
+        .split(';')
+        .filter_map(|part| part.trim().split('=').next())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn cookies_from_response(response: &scryer_plugin_pdk::HttpResponse) -> String {
