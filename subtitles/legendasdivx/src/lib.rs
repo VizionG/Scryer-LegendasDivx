@@ -28,7 +28,7 @@ scryer_plugin_pdk::scryer_subtitle_component_main!(
 const BASE: &str = "https://www.legendasdivx.pt";
 const LOGIN: &str = "https://www.legendasdivx.pt/forum/ucp.php?mode=login";
 const SEARCH: &str = "https://www.legendasdivx.pt/modules.php";
-const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36";
+const UA: &str = "Sub-Zero/2";
 
 #[derive(Serialize, Deserialize)]
 struct DownloadRef {
@@ -353,17 +353,19 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, "LegendasDivx login form not found (the site may be showing a bot-protection page).").build());
     };
     // phpBB rejects a form token that is submitted too quickly after it was issued.
-    runtime::sleep(1500).await;
+    runtime::sleep(1000).await;
     let body = encode_form(&form).into_bytes();
+    // Match Bazarr's proven provider: post to the canonical login endpoint
+    // and use the site root as Referer, while retaining hidden form fields.
     let response = fetch_follow_redirects(
         "POST",
-        &form_action,
+        LOGIN,
         &mut jar,
         &[
             ("Origin", BASE),
-            ("Referer", LOGIN),
+            ("Referer", BASE),
             ("Content-Type", "application/x-www-form-urlencoded"),
-            ("Accept", "text/html"),
+            ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8"),
         ],
         body,
     ).await?;
@@ -377,7 +379,19 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         } else if page.contains("form_invalid") {
             "LegendasDivx rejected the login form token. Try again."
         } else {
-            "LegendasDivx rejected the login. Check your username and password."
+            let cookie_names = jar.iter()
+                .map(|(name, _)| name.as_str())
+                .filter(|name| name.starts_with("phpbb"))
+                .collect::<Vec<_>>().join(",");
+            let title = Html::parse_document(&page)
+                .select(&Selector::parse("title").unwrap())
+                .next()
+                .map(|e| e.text().collect::<String>().trim().to_string())
+                .unwrap_or_else(|| "(no title)".to_string());
+            return Err(plugin_error(
+                PluginErrorCode::AuthFailed,
+                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; phpBB cookies received: [{}].", response.status, title, cookie_names),
+            ).build());
         };
         return Err(plugin_error(PluginErrorCode::AuthFailed, message).build());
     }
