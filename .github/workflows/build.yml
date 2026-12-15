@@ -19,7 +19,7 @@ jobs:
         with:
           targets: wasm32-wasip2
       - name: Build WASI component
-        run: cargo build --locked --profile plugin-release --target wasm32-wasip2
+        run: cargo build --profile plugin-release --target wasm32-wasip2 -p legendasdivx-subtitle-provider
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
