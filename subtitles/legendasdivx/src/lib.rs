@@ -317,7 +317,7 @@ fn parse_results(html: &str, request: &SubtitlePluginSearchRequest, language: &s
         for th in item.select(&ths) {
             let label = th.text().collect::<String>().trim().to_string();
             let value = th.next_sibling_element().map(|e| e.text().collect::<String>().trim().to_string()).unwrap_or_default();
-            if label == "Hits:" { hits = value.parse::<u64>().ok(); }
+            if label == "Hits:" { hits = value.parse::<i64>().ok(); }
             if label == "Frame Rate:" { fps = Some(value); }
             if label == "Idioma:" {
                 let img = th.next_sibling_element().and_then(|e| Selector::parse("img").ok().and_then(|s| e.select(&s).next()));
