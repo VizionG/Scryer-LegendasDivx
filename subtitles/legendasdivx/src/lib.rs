@@ -146,6 +146,7 @@ struct Fetched {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    redirect_trace: String,
 }
 
 async fn fetch_fields(
@@ -175,7 +176,7 @@ async fn fetch_fields(
     })
     .await
     .map_err(|e| plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx {method} request failed: {e}")).build())?;
-    Ok(Fetched { status: response.status, headers: response.headers, body: response.body })
+    Ok(Fetched { status: response.status, headers: response.headers, body: response.body, redirect_trace: String::new() })
 }
 
 /// Split a `Set-Cookie` field value that a host may have folded with ", ".
@@ -260,6 +261,7 @@ async fn fetch_follow_redirects(
     let mut current_url = url.to_string();
     let mut current_method = method.to_string();
     let mut current_body = body;
+    let mut trace: Vec<String> = Vec::new();
 
     for redirect_number in 0..=8 {
         let request_headers = if redirect_number == 0 {
@@ -282,9 +284,17 @@ async fn fetch_follow_redirects(
         let location = response.headers.iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("location"))
             .map(|(_, value)| value.trim().to_string());
+        let current_path = url::Url::parse(&current_url).map(|u| u.path().to_string()).unwrap_or_else(|_| "(invalid-url)".into());
+        trace.push(format!("{} {}", response.status, current_path));
+        if let Some(target) = location.as_deref() {
+            let target_path = url::Url::parse(&current_url).ok()
+                .and_then(|base| base.join(target).ok())
+                .map(|u| u.path().to_string()).unwrap_or_else(|| "(invalid-location)".into());
+            trace.push(format!("Location {}", target_path));
+        }
         let is_redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308);
         if !is_redirect || location.as_deref().unwrap_or("").is_empty() {
-            return Ok(response);
+            return Ok(Fetched { redirect_trace: trace.join(" -> "), ..response });
         }
         if redirect_number == 8 {
             return Err(plugin_error(
@@ -389,7 +399,7 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
                 .unwrap_or_else(|| "(no title)".to_string());
             return Err(plugin_error(
                 PluginErrorCode::AuthFailed,
-                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; phpBB cookies after GET: [{}]; phpBB Set-Cookie after POST: [{}]; submitted fields: [{}].", response.status, title, cookie_names, post_cookie_names, form.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",")),
+                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; GET trace: [{}]; POST trace: [{}]; response headers: [{}]; response hints: [{}]; phpBB cookies after GET: [{}]; phpBB Set-Cookie after POST: [{}]; submitted fields: [{}].", response.status, title, first.redirect_trace, response.redirect_trace, response.headers.iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>().join(","), { let body = String::from_utf8_lossy(&response.body).to_ascii_lowercase(); [("cloudflare_challenge", body.contains("cf-chl-")), ("captcha", body.contains("captcha")), ("login_error", body.contains("login_error") || body.contains("form_invalid")), ("login_form", body.contains("mode=login"))].iter().filter(|(_, found)| *found).map(|(name, _)| *name).collect::<Vec<_>>().join(",") }, cookie_names, post_cookie_names, form.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",")),
             ).build());
         };
         return Err(plugin_error(PluginErrorCode::AuthFailed, message).build());
