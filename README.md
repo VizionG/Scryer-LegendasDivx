@@ -15,9 +15,58 @@ A third-party Scryer subtitle-provider plugin for [LegendasDivx.pt](https://www.
 
 ## Authentication
 
-Configure **LegendasDivx session cookie** in the provider settings in Scryer. In a browser where you are logged in to LegendasDivx, open Developer Tools → Network, select a request to `www.legendasdivx.pt`, and copy the value of its `Cookie` request header (the value only, without the `Cookie:` prefix). Paste the complete value into the provider setting.
+The plugin needs the **complete Cookie request-header value** from a browser session that is already logged in to LegendasDivx. Do not copy a `Set-Cookie` response header, and do not include the literal `Cookie:` label.
 
-Treat this cookie like your password: anyone who obtains it may be able to use your LegendasDivx account. Do not commit it, put it in Docker Compose, or share it in logs or issue reports. Session cookies expire; when that happens, copy a fresh cookie from your browser and update the setting.
+### Before you start
+
+1. Open [LegendasDivx](https://www.legendasdivx.pt/) and sign in normally.
+2. Keep that tab open. The browser must remain logged in while you collect the cookie.
+3. Open Developer Tools with `F12` (or `Ctrl+Shift+I` on Windows/Linux).
+4. Select the **Network** panel.
+5. Reload the LegendasDivx page. The Network panel should now show requests.
+6. Select a request whose host is `www.legendasdivx.pt` (for example, the main page request).
+7. In the request details, open **Headers** and find **Request Headers**. Locate the header named **Cookie**.
+8. Copy the complete value of that request header. It should be a single line containing one or more `name=value` pairs separated by semicolons. Do not copy the `Cookie:` name, surrounding quotes, or any `Set-Cookie` values.
+
+If the selected request does not show a Cookie request header, choose another request to `www.legendasdivx.pt` made after login. Make sure you are looking under **Request Headers**, not **Response Headers**.
+
+### Firefox
+
+1. Press `F12` and choose **Network** (or open it with `Ctrl+Shift+E`).
+2. Reload the logged-in LegendasDivx tab.
+3. Click a request to `www.legendasdivx.pt` in the request list.
+4. In the right-hand pane, open **Headers**.
+5. Under **Request Headers**, find **Cookie**.
+6. Right-click the Cookie header/value and choose **Copy Value** if available. Otherwise, select and copy the entire value after `Cookie:`.
+
+### Google Chrome
+
+1. Press `F12` (or `Ctrl+Shift+I`) and choose **Network**.
+2. Reload the logged-in LegendasDivx tab.
+3. Click a request to `www.legendasdivx.pt` in the request list.
+4. In the request details, open **Headers**.
+5. Expand **Request Headers** if necessary and find **Cookie**.
+6. Right-click the Cookie header/value and choose **Copy value** if available. Otherwise, select and copy the entire value after `Cookie:`.
+
+### Add the cookie to Scryer
+
+1. Open Scryer and go to the LegendasDivx provider's configuration/settings.
+2. Paste the copied value into **LegendasDivx session cookie**.
+3. Save the setting and run a subtitle search.
+
+The value should look structurally similar to this (these are fake example values, not usable credentials):
+
+```text
+phpbb3_example_u=12345; phpbb3_example_k=EXAMPLE_TOKEN; phpbb3_example_sid=EXAMPLE_SESSION
+```
+
+Copy all cookie pairs shown by the browser, not just one of them. The exact cookie names may differ.
+
+### Security and session expiry
+
+Treat this cookie like your password: anyone who obtains it may be able to use your LegendasDivx account. Do not paste it into chat, screenshots, issue reports, source files, Git commits, Docker Compose files, or logs. Avoid sharing browser screenshots while Developer Tools is showing request headers.
+
+The cookie is a bearer credential. If you think it has been exposed, sign out of LegendasDivx (and sign back in if needed) to invalidate the session where supported. Session cookies expire; when that happens, repeat the steps above and replace the value in Scryer.
 
 The plugin sends the supplied cookie with search and download requests. It does not perform a username/password login or refresh the session automatically.
 
