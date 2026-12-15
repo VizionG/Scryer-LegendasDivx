@@ -9,7 +9,8 @@ use scryer_plugin_pdk::sdk::{
     SubtitlePluginValidateConfigResponse, SubtitleProviderMode, SubtitleQueryMediaKind,
     SubtitleValidateConfigStatus, current_sdk_constraint,
 };
-use scryer_plugin_pdk::{HttpRequest, PluginSubtitleCommand, PluginSubtitleCommandResult, config, http, plugin_error};
+use scryer_plugin_pdk::{HttpRequest, PluginHttpRequest, PluginSubtitleCommand, PluginSubtitleCommandResult, config, http, plugin_error, runtime};
+use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use url::form_urlencoded;
 
@@ -95,10 +96,10 @@ fn descriptor() -> PluginDescriptor {
 async fn handle_command(command: PluginSubtitleCommand) -> PluginSubtitleCommandResult {
     match command {
         PluginSubtitleCommand::ValidateConfig(_) => PluginSubtitleCommandResult::ValidateConfig(
-            PluginResult::Ok(validate_config()),
+            PluginResult::Ok(validate_config().await),
         ),
-        PluginSubtitleCommand::Search(request) => PluginSubtitleCommandResult::Search(search(&request)),
-        PluginSubtitleCommand::Download(request) => PluginSubtitleCommandResult::Download(download(&request)),
+        PluginSubtitleCommand::Search(request) => PluginSubtitleCommandResult::Search(search(&request).await),
+        PluginSubtitleCommand::Download(request) => PluginSubtitleCommandResult::Download(download(&request).await),
         PluginSubtitleCommand::Generate(_) => PluginSubtitleCommandResult::Generate(PluginResult::Err(
             plugin_error(PluginErrorCode::Unsupported, "LegendasDivx is a catalog provider and cannot generate subtitles").build()
         )),
@@ -117,8 +118,8 @@ fn credentials() -> Result<(String, String), scryer_plugin_pdk::PluginError> {
     Ok((username, password))
 }
 
-fn validate_config() -> SubtitlePluginValidateConfigResponse {
-    match login() {
+async fn validate_config() -> SubtitlePluginValidateConfigResponse {
+    match login().await {
         Ok(_) => SubtitlePluginValidateConfigResponse {
             status: SubtitleValidateConfigStatus::Valid,
             message: None,
@@ -138,87 +139,173 @@ fn validate_config() -> SubtitlePluginValidateConfigResponse {
     }
 }
 
-fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
-    let (username, password) = credentials()?;
-    let first = http::request::<Vec<u8>>(
-        &HttpRequest::new(LOGIN)
-            .with_method("GET")
-            .with_header("User-Agent", UA)
-            .with_header("Accept", "text/html"),
-        None,
-    ).map_err(|e| plugin_error(PluginErrorCode::UpstreamUnavailable, format!("Could not open LegendasDivx login page: {e}")).build())?;
-    if first.status_code() >= 400 {
-        return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login page returned HTTP {}", first.status_code())).build());
-    }
-    let initial_cookie_names = cookie_names_from_response(&first);
-    let mut cookies = cookies_from_response(&first);
-    let html = String::from_utf8_lossy(&first.body()).to_string();
-    let document = Html::parse_document(&html);
-    let form_selector = Selector::parse("form").unwrap();
-    let form_element = document.select(&form_selector).next();
-    let form_action = form_element
-        .and_then(|form| form.value().attr("action"))
-        .and_then(|action| url::Url::parse(LOGIN).ok()?.join(action).ok())
-        .map(|url| url.to_string())
-        .unwrap_or_else(|| LOGIN.to_string());
-    let input_selector = Selector::parse("form input[name]").unwrap();
-    let mut form: Vec<(String, String)> = document.select(&input_selector).filter_map(|input| {
-        let name = input.value().attr("name")?;
-        let value = input.value().attr("value").unwrap_or("");
-        Some((name.to_string(), value.to_string()))
-    }).collect();
-    set_form_value(&mut form, "username", &username);
-    set_form_value(&mut form, "password", &password);
-    // Keep the submit button's original localized value (e.g. "Ligue-se").
-    let body = encode_form(&form);
-    let mut request = HttpRequest::new(&form_action)
-        .with_method("POST")
-        .with_header("User-Agent", UA)
-        .with_header("Origin", BASE)
-        .with_header("Referer", LOGIN)
-        .with_header("Content-Type", "application/x-www-form-urlencoded")
-        .with_header("Accept", "text/html");
-    if !cookies.is_empty() {
-        request = request.with_header("Cookie", cookies.clone());
-    }
-    let response = http::request(&request, Some(body.into_bytes()))
-        .map_err(|e| plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login request failed: {e}")).build())?;
-    let post_cookie_names = cookie_names_from_response(&response);
-    let post_set_cookie_header_present = response.headers().get("set-cookie").is_some();
-    cookies = merge_cookies(cookies, cookies_from_response(&response));
-    if response.status_code() >= 400 {
-        return Err(plugin_error(PluginErrorCode::AuthFailed, format!("LegendasDivx login returned HTTP {}", response.status_code())).build());
-    }
-    let user_cookie = cookies.split(';').any(|part| {
-        let mut pair = part.trim().splitn(2, '=');
-        let name = pair.next().unwrap_or("");
-        let value = pair.next().unwrap_or("");
-        name.starts_with("phpbb") && name.ends_with("_u") && value != "1" && !value.is_empty()
-    });
-    if !user_cookie {
-        // Diagnostic only: never expose cookie values, credentials, or session IDs.
-        let response_html = String::from_utf8_lossy(&response.body()).to_ascii_lowercase();
-        let location = response.headers().get("location").map(String::as_str).unwrap_or("(none)");
-        let cookie_names = cookies.split(';')
-            .filter_map(|part| part.trim().split('=').next())
-            .filter(|name| name.starts_with("phpbb"))
-            .collect::<Vec<_>>()
-            .join(",");
-        let has_logout = response_html.contains("sair/logout") || response_html.contains("logout");
-        let has_login_form = response_html.contains("password") && response_html.contains("name");
-        return Err(plugin_error(
-            PluginErrorCode::AuthFailed,
-            format!(
-                "LegendasDivx login diagnostic: HTTP {}; redirect={}; initial Set-Cookie names=[{}]; POST Set-Cookie header present={}; POST Set-Cookie names=[{}]; merged phpBB cookies=[{}]; response has logout={}; login form={}.",
-                response.status_code(), location, initial_cookie_names, post_set_cookie_header_present, post_cookie_names, cookie_names, has_logout, has_login_form
-            )
-        ).build());
-    }
-    Ok(cookies)
+/// One HTTP response with every header field preserved. `http::request` folds
+/// the headers into a map that keeps a single value per name, which drops all
+/// but one `Set-Cookie` — phpBB sets several (`_u`, `_k`, `_sid`) on login.
+struct Fetched {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
-fn search(request: &SubtitlePluginSearchRequest) -> PluginResult<SubtitlePluginSearchResponse> {
-    let cookies = match login() {
+async fn fetch_fields(
+    method: &str,
+    url: &str,
+    cookies: &str,
+    extra: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Result<Fetched, scryer_plugin_pdk::PluginError> {
+    let mut headers = BTreeMap::new();
+    headers.insert("User-Agent".to_string(), UA.to_string());
+    headers.insert("Accept-Language".to_string(), "pt-PT,pt;q=0.9,en;q=0.8".to_string());
+    for (key, value) in extra {
+        headers.insert((*key).to_string(), (*value).to_string());
+    }
+    if !cookies.is_empty() {
+        headers.insert("Cookie".to_string(), cookies.to_string());
+    }
+    let response = runtime::http_fields(PluginHttpRequest {
+        url: url.to_string(),
+        method: Some(method.to_string()),
+        headers,
+        body,
+    })
+    .await
+    .map_err(|e| plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx {method} request failed: {e}")).build())?;
+    Ok(Fetched { status: response.status, headers: response.headers, body: response.body })
+}
+
+/// Split a `Set-Cookie` field value that a host may have folded with ", ".
+/// A comma inside `Expires=Wed, 21-Dec-2026 ...` is not a separator: such a
+/// continuation has no `=` before its first `;`.
+fn split_set_cookie(value: &str) -> Vec<String> {
+    let mut cookies: Vec<String> = Vec::new();
+    for piece in value.split(',') {
+        let head = piece.split(';').next().unwrap_or("");
+        if head.contains('=') || cookies.is_empty() {
+            cookies.push(piece.trim().to_string());
+        } else if let Some(last) = cookies.last_mut() {
+            last.push(',');
+            last.push_str(piece);
+        }
+    }
+    cookies
+}
+
+fn apply_set_cookies(jar: &mut Vec<(String, String)>, headers: &[(String, String)]) {
+    for (field, value) in headers {
+        if !field.eq_ignore_ascii_case("set-cookie") { continue; }
+        for raw in split_set_cookie(value) {
+            let mut parts = raw.split(';');
+            let Some((name, val)) = parts.next().and_then(|pair| pair.split_once('=')) else { continue; };
+            let (name, val) = (name.trim().to_string(), val.trim().to_string());
+            if name.is_empty() { continue; }
+            let expired = val.eq_ignore_ascii_case("deleted")
+                || parts.any(|attr| attr.trim().eq_ignore_ascii_case("max-age=0"));
+            jar.retain(|(existing, _)| *existing != name);
+            if !expired { jar.push((name, val)); }
+        }
+    }
+}
+
+fn cookie_header(jar: &[(String, String)]) -> String {
+    jar.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("; ")
+}
+
+/// A logged-in phpBB session has a `phpbb*_u` cookie holding the user id;
+/// user id 1 is the anonymous/guest account.
+fn is_logged_in(jar: &[(String, String)]) -> bool {
+    jar.iter().any(|(name, value)| {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("phpbb") && name.ends_with("_u") && !value.is_empty() && value != "1"
+    })
+}
+
+/// Find the form that actually contains the password field (the first `<form>`
+/// on a phpBB page is usually the search box) and collect its fields.
+fn login_form(html: &str, username: &str, password: &str) -> Option<(String, Vec<(String, String)>)> {
+    let document = Html::parse_document(html);
+    let forms = Selector::parse("form").ok()?;
+    let inputs = Selector::parse("input[name]").ok()?;
+    let password_input = Selector::parse("input[name=\"password\"]").ok()?;
+    let form = document.select(&forms).find(|form| form.select(&password_input).next().is_some())?;
+    let action = form
+        .value()
+        .attr("action")
+        .and_then(|action| url::Url::parse(LOGIN).ok()?.join(action).ok())
+        .filter(|url| url.host_str() == Some("www.legendasdivx.pt"))
+        .map(|url| url.to_string())
+        .unwrap_or_else(|| LOGIN.to_string());
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for input in form.select(&inputs) {
+        let name = input.value().attr("name").unwrap_or("");
+        let kind = input.value().attr("type").unwrap_or("text").to_ascii_lowercase();
+        let value = input.value().attr("value").unwrap_or("");
+        match kind.as_str() {
+            "checkbox" | "radio" if input.value().attr("checked").is_none() => continue,
+            "button" | "reset" | "image" | "file" => continue,
+            // Keep only the real login button, with its localized label.
+            "submit" if name != "login" => continue,
+            _ => {}
+        }
+        if name.is_empty() { continue; }
+        set_form_value(&mut fields, name, value);
+    }
+    set_form_value(&mut fields, "username", username);
+    set_form_value(&mut fields, "password", password);
+    if !fields.iter().any(|(name, _)| name == "login") {
+        fields.push(("login".into(), "Login".into()));
+    }
+    Some((action, fields))
+}
+
+async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
+    let (username, password) = credentials()?;
+    let first = fetch_fields("GET", LOGIN, "", &[("Accept", "text/html")], Vec::new()).await?;
+    if first.status >= 400 {
+        return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login page returned HTTP {}", first.status)).build());
+    }
+    let mut jar: Vec<(String, String)> = Vec::new();
+    apply_set_cookies(&mut jar, &first.headers);
+    let html = String::from_utf8_lossy(&first.body).to_string();
+    let Some((form_action, form)) = login_form(&html, &username, &password) else {
+        return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, "LegendasDivx login form not found (the site may be showing a bot-protection page).").build());
+    };
+    // phpBB rejects a form token that is submitted too quickly after it was issued.
+    runtime::sleep(1500).await;
+    let body = encode_form(&form).into_bytes();
+    let response = fetch_fields(
+        "POST",
+        &form_action,
+        &cookie_header(&jar),
+        &[
+            ("Origin", BASE),
+            ("Referer", LOGIN),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+            ("Accept", "text/html"),
+        ],
+        body,
+    ).await?;
+    apply_set_cookies(&mut jar, &response.headers);
+    if response.status >= 500 || response.status == 403 || response.status == 429 {
+        return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login returned HTTP {}", response.status)).build());
+    }
+    if !is_logged_in(&jar) {
+        let page = String::from_utf8_lossy(&response.body).to_lowercase();
+        let message = if page.contains("confirm_code") || page.contains("g-recaptcha") || page.contains("h-captcha") {
+            "LegendasDivx requires a CAPTCHA to log in (usually after failed attempts). Log in once in a browser, then retry."
+        } else if page.contains("form_invalid") {
+            "LegendasDivx rejected the login form token. Try again."
+        } else {
+            "LegendasDivx rejected the login. Check your username and password."
+        };
+        return Err(plugin_error(PluginErrorCode::AuthFailed, message).build());
+    }
+    Ok(cookie_header(&jar))
+}
+
+async fn search(request: &SubtitlePluginSearchRequest) -> PluginResult<SubtitlePluginSearchResponse> {
+    let cookies = match login().await {
         Ok(value) => value,
         Err(error) => return PluginResult::Err(error),
     };
@@ -394,8 +481,8 @@ fn parse_results(html: &str, request: &SubtitlePluginSearchRequest, language: &s
     results
 }
 
-fn download(request: &SubtitlePluginDownloadRequest) -> PluginResult<SubtitlePluginDownloadResponse> {
-    let cookies = match login() {
+async fn download(request: &SubtitlePluginDownloadRequest) -> PluginResult<SubtitlePluginDownloadResponse> {
+    let cookies = match login().await {
         Ok(value) => value,
         Err(error) => return PluginResult::Err(error),
     };
@@ -435,38 +522,6 @@ fn download(request: &SubtitlePluginDownloadRequest) -> PluginResult<SubtitlePlu
     })
 }
 
-fn cookie_names_from_response(response: &scryer_plugin_pdk::HttpResponse) -> String {
-    cookies_from_response(response)
-        .split(';')
-        .filter_map(|part| part.trim().split('=').next())
-        .filter(|name| !name.is_empty())
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-fn cookies_from_response(response: &scryer_plugin_pdk::HttpResponse) -> String {
-    let mut pairs = Vec::new();
-    if let Some(value) = response.headers().get("set-cookie") {
-        for cookie in value.split(", ") {
-            if let Some(pair) = cookie.split(';').next() {
-                let pair = pair.trim();
-                if pair.contains('=') && !pairs.iter().any(|p: &String| p.split('=').next() == pair.split('=').next()) {
-                    pairs.push(pair.to_string());
-                }
-            }
-        }
-    }
-    pairs.join("; ")
-}
-fn merge_cookies(old: String, new: String) -> String {
-    let mut pairs: Vec<String> = old.split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
-    for item in new.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-        let key = item.split('=').next().unwrap_or("");
-        pairs.retain(|p| p.split('=').next() != Some(key));
-        pairs.push(item.to_string());
-    }
-    pairs.join("; ")
-}
 fn set_form_value(form: &mut Vec<(String, String)>, key: &str, value: &str) {
     if let Some((_, current)) = form.iter_mut().find(|(name, _)| name == key) { *current = value.into(); }
     else { form.push((key.into(), value.into())); }
@@ -485,4 +540,64 @@ fn result_pages(html: &str) -> usize {
     let text = document.select(&pager).next().map(|e| e.text().collect::<String>()).unwrap_or_default();
     let count = text.split('(').nth(1).and_then(|s| s.split_whitespace().next()).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
     ((count / 10) + 1).min(6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(value: &str) -> (String, String) { ("Set-Cookie".into(), value.into()) }
+
+    #[test]
+    fn keeps_every_set_cookie_and_detects_login() {
+        let mut jar = Vec::new();
+        apply_set_cookies(&mut jar, &[h("phpbb3_x_u=1; expires=Wed, 21-Dec-2027 10:00:00 GMT; path=/"), h("phpbb3_x_sid=abc; path=/")]);
+        assert!(!is_logged_in(&jar));
+        apply_set_cookies(&mut jar, &[
+            h("phpbb3_x_u=4242; expires=Wed, 21-Dec-2027 10:00:00 GMT; path=/"),
+            h("phpbb3_x_sid=def; path=/; HttpOnly"),
+        ]);
+        assert!(is_logged_in(&jar));
+        assert_eq!(cookie_header(&jar), "phpbb3_x_u=4242; phpbb3_x_sid=def");
+    }
+
+    #[test]
+    fn splits_folded_set_cookie_values() {
+        let folded = "a=1; expires=Wed, 21-Dec-2027 10:00:00 GMT; path=/, b=2; path=/, c=3";
+        let parts = split_set_cookie(folded);
+        assert_eq!(parts.len(), 3);
+        assert!(parts[0].starts_with("a=1") && parts[0].contains("GMT"));
+        let mut jar = Vec::new();
+        apply_set_cookies(&mut jar, &[h(folded)]);
+        assert_eq!(cookie_header(&jar), "a=1; b=2; c=3");
+    }
+
+    #[test]
+    fn deleted_cookie_is_removed() {
+        let mut jar = vec![("k".to_string(), "v".to_string())];
+        apply_set_cookies(&mut jar, &[h("k=deleted; Max-Age=0; path=/")]);
+        assert!(jar.is_empty());
+    }
+
+    #[test]
+    fn picks_the_login_form_not_the_search_form() {
+        let html = r#"<form action="./search.php"><input name="keywords" value=""><input type="submit" name="sr" value="Search"></form>
+        <form action="./ucp.php?mode=login&amp;sid=s1" method="post">
+          <input type="text" name="username"><input type="password" name="password">
+          <input type="checkbox" name="autologin"><input type="checkbox" name="viewonline" checked value="1">
+          <input type="hidden" name="redirect" value="./index.php">
+          <input type="hidden" name="creation_time" value="123"><input type="hidden" name="form_token" value="tok">
+          <input type="hidden" name="sid" value="s1"><input type="submit" name="login" value="Ligue-se">
+        </form>"#;
+        let (action, form) = login_form(html, "me", "p&ss").unwrap();
+        assert_eq!(action, "https://www.legendasdivx.pt/forum/ucp.php?mode=login&sid=s1");
+        let get = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("username"), Some("me"));
+        assert_eq!(get("password"), Some("p&ss"));
+        assert_eq!(get("form_token"), Some("tok"));
+        assert_eq!(get("login"), Some("Ligue-se"));
+        assert_eq!(get("keywords"), None);
+        assert_eq!(get("sr"), None);
+        assert_eq!(get("autologin"), None);
+    }
 }
