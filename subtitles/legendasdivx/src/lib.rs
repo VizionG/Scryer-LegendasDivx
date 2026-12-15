@@ -286,7 +286,7 @@ async fn fetch_follow_redirects(
         let location = response.headers.iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("location"))
             .map(|(_, value)| value.trim().to_string());
-        let current_path = url::Url::parse(&current_url).map(|u| u.path().to_string()).unwrap_or_else(|_| "(invalid-url)".into());
+        let current_path = url::Url::parse(&current_url).map(|u| format!("{}{}", u.path(), u.query().map(|q| format!("?{q}")).unwrap_or_default())).unwrap_or_else(|_| "(invalid-url)".into());
         trace.push(format!("{} {}", response.status, current_path));
         if let Some(target) = location.as_deref() {
             let target_path = url::Url::parse(&current_url).ok()
@@ -408,7 +408,7 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
                 .unwrap_or_else(|| "(no title)".to_string());
             return Err(plugin_error(
                 PluginErrorCode::AuthFailed,
-                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; GET trace: [{}]; POST trace: [{}]; response headers: [{}]; response hints: [{}]; response body bytes: {}; response forms: [{}]; phpBB cookies after GET: [{}]; Set-Cookie names after POST: [{}]; submitted fields: [{}].", response.status, title, first.redirect_trace, response.redirect_trace, response.headers.iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>().join(","), { let body = String::from_utf8_lossy(&response.body).to_ascii_lowercase(); [("cloudflare_challenge", body.contains("cf-chl-") || body.contains("challenge-platform")), ("captcha", body.contains("captcha")), ("login_error", body.contains("login_error") || body.contains("form_invalid") || body.contains("incorrect_password") || body.contains("invalid_username")), ("login_form", body.contains("mode=login") || body.contains(r#"name="password""#))].iter().filter(|(_, found)| *found).map(|(name, _)| *name).collect::<Vec<_>>().join(",") }, response.body.len(), response_forms, cookie_names, post_cookie_names, form.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",")),
+                format!("LegendasDivx login was not authenticated. HTTP {}; page title: {}; POST target: {}; GET trace: [{}]; POST trace: [{}]; response headers: [{}]; response hints: [{}]; response body bytes: {}; response forms: [{}]; phpBB cookies after GET: [{}]; Set-Cookie names after POST: [{}]; submitted fields: [{}].", response.status, title, form_action, first.redirect_trace, response.redirect_trace, response.headers.iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>().join(","), { let body = String::from_utf8_lossy(&response.body).to_ascii_lowercase(); [("cloudflare_challenge", body.contains("cf-chl-") || body.contains("challenge-platform")), ("captcha", body.contains("captcha")), ("login_error", body.contains("login_error") || body.contains("form_invalid") || body.contains("incorrect_password") || body.contains("invalid_username")), ("login_form", body.contains("mode=login") || body.contains(r#"name="password""#))].iter().filter(|(_, found)| *found).map(|(name, _)| *name).collect::<Vec<_>>().join(",") }, response.body.len(), response_forms, cookie_names, post_cookie_names, form.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(",")),
             ).build());
         };
         return Err(plugin_error(PluginErrorCode::AuthFailed, message).build());
