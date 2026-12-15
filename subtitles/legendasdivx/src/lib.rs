@@ -545,7 +545,7 @@ fn decode_html(bytes: &[u8]) -> String {
         let value = &head[i + 8..];
         value.trim_start_matches(|c| c == 39 as char || c == '"' || c == ' ').split(|c| c == '\\'' || c == '"' || c == ';' || c == ' ' || c == '>').next().unwrap_or("")
     });
-    let encoding = label.and_then(Encoding::for_label).unwrap_or_else(|| {
+    let encoding = label.and_then(|label| Encoding::for_label(label.as_bytes())).unwrap_or_else(|| {
         if std::str::from_utf8(bytes).is_ok() { UTF_8 } else { WINDOWS_1252 }
     });
     encoding.decode(bytes).0.into_owned()
