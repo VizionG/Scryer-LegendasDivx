@@ -13,6 +13,7 @@ use scryer_plugin_pdk::{HttpRequest, PluginHttpRequest, PluginSubtitleCommand, P
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use url::form_urlencoded;
+use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 
 wit_bindgen::generate!({
     world: "scryer:subtitle/subtitle-provider@1.1.0",
@@ -405,7 +406,7 @@ fn fetch_search_pages(
         if response.status_code() >= 400 {
             return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx returned HTTP {}", response.status_code())).build());
         }
-        let html = String::from_utf8_lossy(&response.body()).to_string();
+        let html = decode_html(&response.body());
         if html.to_lowercase().contains("bloqueado") {
             return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, "LegendasDivx reports that this IP is blocked.").build());
         }
@@ -454,7 +455,9 @@ fn parse_results(html: &str, request: &SubtitlePluginSearchRequest, language: &s
         }).unwrap_or(true);
         if !language_ok { continue; }
         let Some(link) = item.select(&download_sel).next().and_then(|a| a.value().attr("href")) else { continue; };
-        let Some(description) = item.select(&desc_sel).next().map(|e| e.text().collect::<String>().trim().to_string()) else { continue; };
+        let Some(description_cell) = item.select(&desc_sel).next() else { continue; };
+        let description = clean_release_info(&description_cell.text().collect::<String>());
+        if description.is_empty() { continue; }
         let uploader = item.select(&uploader_sel).next().map(|e| e.text().collect::<String>().trim().to_string()).filter(|s| !s.is_empty());
         let absolute = if link.starts_with("http") { link.to_string() } else { format!("{BASE}/modules.php{link}") };
         let filename = absolute.rsplit('/').next().unwrap_or("subtitle.zip").to_string();
@@ -533,6 +536,39 @@ async fn download(request: &SubtitlePluginDownloadRequest) -> PluginResult<Subti
     })
 }
 
+/// Decode the site's HTML using its declared charset when present. Some
+/// LegendasDivx pages are served as Windows-1252 despite missing/incorrect
+/// UTF-8 declarations; lossy UTF-8 turns Portuguese accents into �.
+fn decode_html(bytes: &[u8]) -> String {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
+    let label = head.find("charset=").map(|i| {
+        let value = &head[i + 8..];
+        value.trim_start_matches(|c| c == 39 as char || c == '"' || c == ' ').split(|c| c == '\\'' || c == '"' || c == ';' || c == ' ' || c == '>').next().unwrap_or("")
+    });
+    let encoding = label.and_then(|label| Encoding::for_label(label.as_bytes())).unwrap_or_else(|| {
+        if std::str::from_utf8(bytes).is_ok() { UTF_8 } else { WINDOWS_1252 }
+    });
+    encoding.decode(bytes).0.into_owned()
+}
+
+/// The description cell mixes a thumbnail's JavaScript, the subtitle title,
+/// and a long uploader/quality/credits description. Keep only the title-like
+/// portion for Scryer's release label.
+fn clean_release_info(raw: &str) -> String {
+    let mut value = raw.trim().to_string();
+    if value.contains("carregaCapa") {
+        if let Some(end) = value.find("));") {
+            value = value[end + 3..].trim().to_string();
+        }
+    }
+    value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = value.to_lowercase();
+    if let Some(index) = lower.find("legendas enviadas por") {
+        value.truncate(index);
+    }
+    value.trim_matches(|c: char| c.is_whitespace() || c == '-' || c == '|' || c == ':').to_string()
+}
+
 fn set_form_value(form: &mut Vec<(String, String)>, key: &str, value: &str) {
     if let Some((_, current)) = form.iter_mut().find(|(name, _)| name == key) { *current = value.into(); }
     else { form.push((key.into(), value.into())); }
@@ -558,6 +594,19 @@ mod tests {
     use super::*;
 
     fn h(value: &str) -> (String, String) { ("Set-Cookie".into(), value.into()) }
+
+
+    #[test]
+    fn cleans_title_from_mixed_description_cell() {
+        let raw = r#"carregaCapa(document.currentScript.previousElementSibling.querySelector("img")); VELOCIDADE FURIOSA X Legendas enviadas por RahZieL onde foram feitas várias correções ortográficas e gramaticais."#;
+        assert_eq!(clean_release_info(raw), "VELOCIDADE FURIOSA X");
+    }
+
+    #[test]
+    fn decodes_windows_1252_portuguese_accents() {
+        let bytes = b"<meta charset=\"windows-1252\">v\xE1rias corre\xE7\xF5es";
+        assert_eq!(decode_html(bytes), "<meta charset=\"windows-1252\">várias correções");
+    }
 
     #[test]
     fn keeps_every_set_cookie_and_detects_login() {
