@@ -334,7 +334,7 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, format!("LegendasDivx login page returned HTTP {}", first.status)).build());
     }
     let html = String::from_utf8_lossy(&first.body).to_string();
-    let Some((form_action, form)) = login_form(&html, &username, &password) else {
+    let Some((_form_action, form)) = login_form(&html, &username, &password) else {
         return Err(plugin_error(PluginErrorCode::UpstreamUnavailable, "LegendasDivx login form not found (the site may be showing a bot-protection page).").build());
     };
     // phpBB rejects a form token that is submitted too quickly after it was issued.
@@ -362,8 +362,10 @@ async fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
         let post_cookie_names = response.headers.iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
             .flat_map(|(_, value)| split_set_cookie(value))
-            .filter_map(|raw| raw.split(';').next().and_then(|pair| pair.split_once('=')))
-            .map(|(name, _)| name.trim().to_string())
+            .filter_map(|raw| {
+                let name = raw.split(';').next()?.split_once('=')?.0.trim().to_string();
+                Some(name)
+            })
             .filter(|name| name.starts_with("phpbb"))
             .collect::<Vec<_>>().join(",");
         let message = if page.contains("confirm_code") || page.contains("g-recaptcha") || page.contains("h-captcha") {
