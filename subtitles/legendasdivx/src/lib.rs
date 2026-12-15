@@ -153,6 +153,13 @@ fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     let mut cookies = cookies_from_response(&first);
     let html = String::from_utf8_lossy(&first.body()).to_string();
     let document = Html::parse_document(&html);
+    let form_selector = Selector::parse("form").unwrap();
+    let form_element = document.select(&form_selector).next();
+    let form_action = form_element
+        .and_then(|form| form.value().attr("action"))
+        .and_then(|action| url::Url::parse(LOGIN).ok()?.join(action).ok())
+        .map(|url| url.to_string())
+        .unwrap_or_else(|| LOGIN.to_string());
     let input_selector = Selector::parse("form input[name]").unwrap();
     let mut form: Vec<(String, String)> = document.select(&input_selector).filter_map(|input| {
         let name = input.value().attr("name")?;
@@ -161,9 +168,9 @@ fn login() -> Result<String, scryer_plugin_pdk::PluginError> {
     }).collect();
     set_form_value(&mut form, "username", &username);
     set_form_value(&mut form, "password", &password);
-    set_form_value(&mut form, "login", "Login");
+    // Keep the submit button's original localized value (e.g. "Ligue-se").
     let body = encode_form(&form);
-    let mut request = HttpRequest::new(LOGIN)
+    let mut request = HttpRequest::new(&form_action)
         .with_method("POST")
         .with_header("User-Agent", UA)
         .with_header("Origin", BASE)
